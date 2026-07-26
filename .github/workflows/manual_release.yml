@@ -1,0 +1,132 @@
+name: Manual Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v4.2.0-test). If empty, uses latest git tag + "-manual"'
+        required: false
+        type: string
+      build-target:
+        description: 'Build target (empty=standard xgo, linux_musl, android, freebsd)'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - linux_musl
+          - android
+          - freebsd
+      lite:
+        description: 'Build lite version (no frontend)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  manual-release:
+    name: Manual Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install dependencies
+        run: |
+          sudo snap install zig --classic --beta
+          docker pull crazymax/xgo:latest
+          go install github.com/crazy-max/xgo@latest
+          sudo apt-get update && sudo apt-get install -y upx
+
+      - name: Determine version tag
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          else
+            BASE_TAG=$(git describe --abbrev=0 --tags 2>/dev/null || echo "v0.0.0")
+            echo "tag=${BASE_TAG}-manual" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create Git tag
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag "$TAG"
+            echo "Created tag: $TAG"
+          else
+            echo "Tag $TAG already exists, reusing"
+          fi
+
+      - name: Build
+        run: |
+          LITE_FLAG="${{ github.event.inputs.lite == 'true' && ' lite' || '' }}"
+          TARGET="${{ github.event.inputs.build-target }}"
+          if [ -n "$TARGET" ]; then
+            bash build.sh release "$TARGET"$LITE_FLAG
+          else
+            bash build.sh release$LITE_FLAG
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FRONTEND_REPO: ${{ vars.FRONTEND_REPO || 'OpenListTeam/OpenList-Frontend' }}
+
+      - name: Create Release
+        id: create_release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Manual Build $TAG" \
+              --notes "Manually triggered build from \`${{ github.ref_name }}\` commit ${{ github.sha }}" \
+              --prerelease
+            echo "Created release: $TAG"
+          else
+            echo "Release $TAG already exists, uploading assets"
+          fi
+
+      - name: Upload assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          if [ -d "build/compress" ]; then
+            for file in build/compress/*; do
+              echo "Uploading: $file"
+              gh release upload "$TAG" "$file" --clobber
+            done
+          elif [ -d "build" ]; then
+            for file in build/openlist-*; do
+              if [ -f "$file" ]; then
+                echo "Uploading: $file"
+                gh release upload "$TAG" "$file" --clobber
+              fi
+            done
+          else
+            echo "No build artifacts found"
+            exit 1
+          fi
