@@ -170,21 +170,34 @@ func (d *LanZou) Login() ([]*http.Cookie, error) {
 			"setTocen":     "",
 			"formhash":     "",
 		})
-		// 处理 acw_sc__v2 反爬挑战
+		// 使用 SetHeader 设置 Cookie（与 request() 函数一致），而非 SetCookie
+		req.SetHeaders(map[string]string{
+			"Referer":    "https://pc.woozooo.com",
+			"User-Agent": d.UserAgent,
+		})
 		if vs != "" {
-			req.SetCookie(&http.Cookie{Name: "acw_sc__v2", Value: vs})
+			cookie := d.Cookie
+			if cookie != "" {
+				cookie += "; "
+			}
+			cookie += "acw_sc__v2=" + vs
+			req.SetHeader("Cookie", cookie)
+		} else if d.Cookie != "" {
+			req.SetHeader("Cookie", d.Cookie)
 		}
 		resp, err := req.Post("https://up.woozooo.com/mlogin.php")
 		if err != nil {
 			return nil, err
 		}
 		bodyStr := resp.String()
+		log.Debugf("lanzou login: retry=%d, status=%d, body_length=%d", retry, resp.StatusCode(), len(bodyStr))
 		// 检测 acw_sc__v2 挑战
 		if strings.Contains(bodyStr, "acw_sc__v2") {
 			vs, err = CalcAcwScV2(bodyStr)
 			if err != nil {
 				return nil, fmt.Errorf("login acw_sc__v2 calc error: %w", err)
 			}
+			time.Sleep(time.Second)
 			continue
 		}
 		// 正常解析登录响应
